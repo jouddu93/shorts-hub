@@ -31,6 +31,7 @@ Connecte-toi avec le compte administrateur pour valider ou supprimer les membres
 - `NODE_ENV=production` : active l’attribut `Secure` des cookies de session ; utilise HTTPS en production.
 
 La base SQLite est créée automatiquement dans `data/` et n’est pas incluse dans Git.
+Les mots de passe sont dérivés avec scrypt et les sessions utilisent des cookies HTTP-only SameSite.
 
 ## Tests
 
