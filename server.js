@@ -377,7 +377,7 @@ app.use((error, req, res, next) => {
 
 // --- Ajout automatique : un short toutes les 3 minutes ---
 const AUTO_INTERVAL_MS = Number(process.env.AUTO_ADD_INTERVAL_MS) || 3 * 60 * 1000;
-const autoYouTubeChannels = (process.env.AUTO_YOUTUBE_CHANNELS || "UCss9gRxHP91LJTqNhwHkWKw,UC0yaN6lChea3u8DECeD8i4A")
+const autoYouTubeChannels = (process.env.AUTO_YOUTUBE_CHANNELS || "UC8Sgg29FRGBWuwrAeMkOAYA,UC0yaN6lChea3u8DECeD8i4A,UCss9gRxHP91LJTqNhwHkWKw,UCqj2owGRqZlCgKPBPwU7jlg")
   .split(",").map((value) => value.trim()).filter((value) => /^UC[\w-]{22}$/.test(value));
 const DEFAULT_TIKTOK_URLS = [
   "https://www.tiktok.com/@storyenblocs/video/7715124992521948449",
