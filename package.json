@@ -1,0 +1,17 @@
+{
+  "name": "shorts-hub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plateforme de vidéos courtes avec validation des membres et panneau administrateur",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.2.0",
+    "express": "^5.1.0"
+  }
+}

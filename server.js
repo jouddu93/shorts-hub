@@ -1,0 +1,359 @@
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const express = require("express");
+const Database = require("better-sqlite3");
+
+const app = express();
+const port = Number(process.env.PORT) || 3000;
+const dataDirectory = process.env.DATA_DIRECTORY || path.join(__dirname, "data");
+fs.mkdirSync(dataDirectory, { recursive: true });
+
+const db = new Database(path.join(dataDirectory, "shorts-hub.sqlite"));
+db.pragma("journal_mode = WAL");
+db.pragma("foreign_keys = ON");
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS videos (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    url TEXT NOT NULL,
+    youtube_id TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
+`);
+
+const adminUsername = process.env.ADMIN_USERNAME || "admin";
+const adminPassword = process.env.ADMIN_PASSWORD || "admin123";
+if (!db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get()) {
+  db.prepare(
+    "INSERT INTO users (username, password_hash, role, status) VALUES (?, ?, 'admin', 'approved')",
+  ).run(adminUsername, hashPassword(adminPassword));
+}
+db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
+
+app.disable("x-powered-by");
+app.use((req, res, next) => {
+  res.set({
+    "Content-Security-Policy":
+      "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; frame-src https://www.youtube-nocookie.com; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Frame-Options": "DENY",
+  });
+  next();
+});
+app.use(express.json({ limit: "16kb" }));
+
+const SESSION_COOKIE = "shorts_hub_session";
+const SESSION_DURATION = 7 * 24 * 60 * 60 * 1000;
+const cookieOptions = {
+  httpOnly: true,
+  sameSite: "lax",
+  secure: process.env.NODE_ENV === "production",
+  path: "/",
+};
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(password, salt, 64);
+  return `${salt.toString("hex")}:${hash.toString("hex")}`;
+}
+
+function verifyPassword(password, storedHash) {
+  const [saltHex, hashHex] = storedHash.split(":");
+  if (!saltHex || !hashHex) return false;
+  const expected = Buffer.from(hashHex, "hex");
+  const actual = crypto.scryptSync(password, Buffer.from(saltHex, "hex"), expected.length);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+function publicUser(user) {
+  return {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    status: user.status,
+  };
+}
+
+function setSession(res, userId) {
+  const token = crypto.randomBytes(32).toString("base64url");
+  const expiresAt = Date.now() + SESSION_DURATION;
+  db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)").run(
+    crypto.createHash("sha256").update(token).digest("hex"),
+    userId,
+    expiresAt,
+  );
+  res.cookie(SESSION_COOKIE, token, { ...cookieOptions, maxAge: SESSION_DURATION });
+}
+
+function readCookie(cookieHeader, name) {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=");
+  }
+  return null;
+}
+
+function authenticate(req, res, next) {
+  const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+  if (!token) {
+    res.status(401).json({ error: "Connecte-toi pour continuer." });
+    return;
+  }
+  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  const user = db
+    .prepare(
+      `SELECT users.id, users.username, users.role, users.status
+       FROM sessions JOIN users ON users.id = sessions.user_id
+       WHERE sessions.token_hash = ? AND sessions.expires_at > ?`,
+    )
+    .get(tokenHash, Date.now());
+  if (!user) {
+    res.clearCookie(SESSION_COOKIE, cookieOptions);
+    res.status(401).json({ error: "Ta session a expiré. Reconnecte-toi." });
+    return;
+  }
+  req.user = user;
+  next();
+}
+
+function requireApproved(req, res, next) {
+  if (req.user.status !== "approved" && req.user.role !== "admin") {
+    res.status(403).json({ error: "Ton compte attend encore la validation d’un administrateur." });
+    return;
+  }
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  if (req.user.role !== "admin") {
+    res.status(403).json({ error: "Accès réservé à l’administration." });
+    return;
+  }
+  next();
+}
+
+function requireSameOrigin(req, res, next) {
+  const origin = req.get("origin");
+  if (origin && origin !== `${req.protocol}://${req.get("host")}`) {
+    res.status(403).json({ error: "Origine de la requête non autorisée." });
+    return;
+  }
+  next();
+}
+
+function parseYouTubeVideoId(input) {
+  let url;
+  try {
+    url = new URL(input);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  const host = url.hostname.toLowerCase();
+  if (host === "youtu.be" || host === "www.youtu.be") {
+    const id = url.pathname.split("/").filter(Boolean)[0];
+    return /^[\w-]{11}$/.test(id || "") ? id : null;
+  }
+  if (!["youtube.com", "www.youtube.com", "m.youtube.com"].includes(host)) return null;
+  const segments = url.pathname.split("/").filter(Boolean);
+  const id =
+    url.pathname === "/watch"
+      ? url.searchParams.get("v")
+      : ["shorts", "embed", "live"].includes(segments[0])
+        ? segments[1]
+        : null;
+  return /^[\w-]{11}$/.test(id || "") ? id : null;
+}
+
+app.use("/api", requireSameOrigin);
+
+app.get("/api/me", (req, res) => {
+  const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+  if (!token) {
+    res.json({ user: null });
+    return;
+  }
+  const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+  const user = db
+    .prepare(
+      `SELECT users.id, users.username, users.role, users.status
+       FROM sessions JOIN users ON users.id = sessions.user_id
+       WHERE sessions.token_hash = ? AND sessions.expires_at > ?`,
+    )
+    .get(tokenHash, Date.now());
+  res.json({ user: user ? publicUser(user) : null });
+});
+
+app.post("/api/register", (req, res) => {
+  const username = typeof req.body.username === "string" ? req.body.username.trim() : "";
+  const password = typeof req.body.password === "string" ? req.body.password : "";
+  if (password.length > 128) {
+    res.status(401).json({ error: "Pseudo ou mot de passe incorrect." });
+    return;
+  }
+  if (!/^[\p{L}\p{N}_.-]{3,24}$/u.test(username)) {
+    res.status(400).json({ error: "Choisis un pseudo de 3 à 24 caractères (lettres, chiffres, ., _ ou -)." });
+    return;
+  }
+  if (password.length < 8 || password.length > 128) {
+    res.status(400).json({ error: "Le mot de passe doit contenir entre 8 et 128 caractères." });
+    return;
+  }
+  try {
+    const result = db
+      .prepare("INSERT INTO users (username, password_hash) VALUES (?, ?)")
+      .run(username, hashPassword(password));
+    setSession(res, result.lastInsertRowid);
+    res.status(201).json({
+      user: publicUser({
+        id: result.lastInsertRowid,
+        username,
+        role: "member",
+        status: "pending",
+      }),
+    });
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+      res.status(409).json({ error: "Ce pseudo est déjà utilisé." });
+      return;
+    }
+    throw error;
+  }
+});
+
+app.post("/api/login", (req, res) => {
+  const username = typeof req.body.username === "string" ? req.body.username.trim() : "";
+  const password = typeof req.body.password === "string" ? req.body.password : "";
+  const user = db.prepare("SELECT * FROM users WHERE username = ?").get(username);
+  if (!user || !verifyPassword(password, user.password_hash)) {
+    res.status(401).json({ error: "Pseudo ou mot de passe incorrect." });
+    return;
+  }
+  setSession(res, user.id);
+  res.json({ user: publicUser(user) });
+});
+
+app.post("/api/logout", authenticate, (req, res) => {
+  const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+  db.prepare("DELETE FROM sessions WHERE token_hash = ?")
+    .run(crypto.createHash("sha256").update(token).digest("hex"));
+  res.clearCookie(SESSION_COOKIE, cookieOptions);
+  res.status(204).end();
+});
+
+app.get("/api/videos", authenticate, requireApproved, (req, res) => {
+  const videos = db
+    .prepare("SELECT id, title, channel, url, youtube_id AS youtubeId FROM videos ORDER BY id DESC")
+    .all();
+  res.json({ videos });
+});
+
+app.get("/api/admin/users", authenticate, requireAdmin, (req, res) => {
+  const users = db
+    .prepare(
+      `SELECT id, username, role, status, created_at AS createdAt
+       FROM users ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC`,
+    )
+    .all();
+  res.json({ users });
+});
+
+app.patch("/api/admin/users/:id/approve", authenticate, requireAdmin, (req, res) => {
+  const result = db
+    .prepare("UPDATE users SET status = 'approved' WHERE id = ? AND role = 'member'")
+    .run(Number(req.params.id));
+  if (!result.changes) {
+    res.status(404).json({ error: "Ce membre est introuvable." });
+    return;
+  }
+  res.json({ success: true });
+});
+
+app.delete("/api/admin/users/:id", authenticate, requireAdmin, (req, res) => {
+  const result = db
+    .prepare("DELETE FROM users WHERE id = ? AND role = 'member'")
+    .run(Number(req.params.id));
+  if (!result.changes) {
+    res.status(404).json({ error: "Ce membre est introuvable." });
+    return;
+  }
+  res.status(204).end();
+});
+
+app.get("/api/admin/videos", authenticate, requireAdmin, (req, res) => {
+  const videos = db
+    .prepare(
+      `SELECT id, title, channel, url, youtube_id AS youtubeId, created_at AS createdAt
+       FROM videos ORDER BY id DESC`,
+    )
+    .all();
+  res.json({ videos });
+});
+
+app.post("/api/admin/videos", authenticate, requireAdmin, (req, res) => {
+  const title = typeof req.body.title === "string" ? req.body.title.trim() : "";
+  const channel = typeof req.body.channel === "string" ? req.body.channel.trim() : "";
+  const url = typeof req.body.url === "string" ? req.body.url.trim() : "";
+  const youtubeId = parseYouTubeVideoId(url);
+  if (!title || title.length > 120) {
+    res.status(400).json({ error: "Le titre doit contenir entre 1 et 120 caractères." });
+    return;
+  }
+  if (!channel || channel.length > 60) {
+    res.status(400).json({ error: "Indique un nom de chaîne de 1 à 60 caractères." });
+    return;
+  }
+  if (!youtubeId) {
+    res.status(400).json({ error: "Ajoute un lien YouTube valide (Shorts ou vidéo classique)." });
+    return;
+  }
+  const result = db
+    .prepare("INSERT INTO videos (title, channel, url, youtube_id) VALUES (?, ?, ?, ?)")
+    .run(title, channel, url, youtubeId);
+  res.status(201).json({
+    video: { id: result.lastInsertRowid, title, channel, url, youtubeId },
+  });
+});
+
+app.delete("/api/admin/videos/:id", authenticate, requireAdmin, (req, res) => {
+  const result = db.prepare("DELETE FROM videos WHERE id = ?").run(Number(req.params.id));
+  if (!result.changes) {
+    res.status(404).json({ error: "Cette vidéo est introuvable." });
+    return;
+  }
+  res.status(204).end();
+});
+
+app.use(express.static(path.join(__dirname, "public"), { extensions: ["html"] }));
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  console.error(error);
+  res.status(500).json({ error: "Une erreur est survenue. Réessaie dans un instant." });
+});
+
+if (require.main === module) {
+  app.listen(port, () => {
+    console.log(`Shorts Hub is available at http://localhost:${port}`);
+  });
+}
+
+module.exports = { app, parseYouTubeVideoId };
