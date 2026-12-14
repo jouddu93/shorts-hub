@@ -377,7 +377,7 @@ app.use((error, req, res, next) => {
 
 // --- Ajout automatique : un short toutes les 3 minutes ---
 const AUTO_INTERVAL_MS = Number(process.env.AUTO_ADD_INTERVAL_MS) || 3 * 60 * 1000;
-const autoYouTubeChannels = (process.env.AUTO_YOUTUBE_CHANNELS || "UCBR8-60-B28hp2BmDPdntcQ")
+const autoYouTubeChannels = (process.env.AUTO_YOUTUBE_CHANNELS || "UC0yaN6lChea3u8DECeD8i4A,UCsXVk37bltHxD1rDPwtNM8Q,UCH6vXjt-BA7QHl0KnfL-7RQ")
   .split(",").map((value) => value.trim()).filter((value) => /^UC[\w-]{22}$/.test(value));
 const autoTikTokUrls = (process.env.AUTO_TIKTOK_URLS || "")
   .split(",").map((value) => value.trim()).filter((value) => parseTikTokVideoId(value));
@@ -397,8 +397,12 @@ function insertAutoVideo(platform, id, title, channel, url) {
   console.log(`Short ajouté automatiquement (${platform}) : ${title}`);
 }
 
+let youTubeOffset = 0;
+
 async function addNextYouTubeShort() {
-  for (const channelId of autoYouTubeChannels) {
+  const start = youTubeOffset++ % autoYouTubeChannels.length;
+  const channels = [...autoYouTubeChannels.slice(start), ...autoYouTubeChannels.slice(0, start)];
+  for (const channelId of channels) {
     const response = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, {
       signal: AbortSignal.timeout(10_000),
     });
