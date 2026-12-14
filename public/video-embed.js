@@ -1,4 +1,4 @@
-function getVideoEmbedUrl(video) {
+function getVideoEmbedUrl(video, { autoplay = false, origin = "" } = {}) {
   const candidates = [
     video?.url,
     video?.videoUrl,
@@ -33,8 +33,11 @@ function getVideoEmbedUrl(video) {
               : embedIndex >= 0
                 ? segments[embedIndex + 2]
                 : null;
-        if (/^\d{10,25}$/.test(id || "")) {
-          return `https://tiktok.com/player/v1/${id}`;
+        if (/^\d{8,25}$/.test(id || "")) {
+          const query = autoplay
+            ? "?autoplay=1&muted=1&loop=1&description=1&music_info=1"
+            : "";
+          return `https://tiktok.com/player/v1/${id}${query}`;
         }
         continue;
       }
@@ -54,17 +57,38 @@ function getVideoEmbedUrl(video) {
                 ? segments[1]
                 : null;
         if (/^[\w-]{11}$/.test(id || "")) {
-          return `https://youtube-nocookie.com/embed/${encodeURIComponent(id)}?playsinline=1&rel=0`;
+          const query = new URLSearchParams({ playsinline: "1", rel: "0" });
+          if (autoplay) {
+            query.set("autoplay", "1");
+            query.set("mute", "1");
+            query.set("loop", "1");
+            query.set("playlist", id);
+            query.set("enablejsapi", "1");
+            if (origin) query.set("origin", origin);
+          }
+          return `https://youtube-nocookie.com/embed/${encodeURIComponent(id)}?${query}`;
         }
         continue;
       }
     }
 
     if (/^[\w-]{11}$/.test(value)) {
-      return `https://youtube-nocookie.com/embed/${encodeURIComponent(value)}?playsinline=1&rel=0`;
+      const query = new URLSearchParams({ playsinline: "1", rel: "0" });
+      if (autoplay) {
+        query.set("autoplay", "1");
+        query.set("mute", "1");
+        query.set("loop", "1");
+        query.set("playlist", value);
+        query.set("enablejsapi", "1");
+        if (origin) query.set("origin", origin);
+      }
+      return `https://youtube-nocookie.com/embed/${encodeURIComponent(value)}?${query}`;
     }
-    if (/^\d{10,25}$/.test(value)) {
-      return `https://tiktok.com/player/v1/${value}`;
+    if (/^\d{8,25}$/.test(value)) {
+      const query = autoplay
+        ? "?autoplay=1&muted=1&loop=1&description=1&music_info=1"
+        : "";
+      return `https://tiktok.com/player/v1/${value}${query}`;
     }
   }
 

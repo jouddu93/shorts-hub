@@ -64,13 +64,18 @@ function setAuthMode(mode) {
   hideFormError(document.querySelector("#auth-error"));
 }
 
+const ROLE_LABELS = { member: "Membre", manager: "Gérant", coadmin: "Co-admin", admin: "Admin" };
+const ROLE_RANK = { member: 0, manager: 1, coadmin: 2, admin: 3 };
+const rankOf = (user) => ROLE_RANK[user?.role] ?? 0;
+const isStaff = (user) => rankOf(user) >= 1;
+
 function showForUser(user) {
   currentUser = user;
   if (!user) {
     showView("auth");
     return;
   }
-  if (user.role === "admin") {
+  if (isStaff(user)) {
     showView("admin");
     loadAdmin();
     return;
@@ -88,16 +93,17 @@ function showForUser(user) {
 function makeVideoCard(video) {
   const card = document.createElement("article");
   card.className = "short-card";
-  const embedUrl = getVideoEmbedUrl(video);
+  const embedUrl = getVideoEmbedUrl(video, { autoplay: true, origin: location.origin });
+  const isTikTok = embedUrl?.startsWith("https://tiktok.com/") || video.platform === "tiktok";
+  let frame = null;
   if (embedUrl) {
-    const frame = document.createElement("iframe");
-    frame.src = embedUrl;
+    frame = document.createElement("iframe");
     frame.title = video.title;
     frame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
     frame.allowFullscreen = true;
-    frame.loading = "lazy";
     frame.referrerPolicy = "strict-origin-when-cross-origin";
-    card.append(frame);
+    card.dataset.src = embedUrl;
+    if (!("IntersectionObserver" in window)) frame.src = embedUrl;
   } else {
     card.classList.add("short-card-unavailable");
     const message = document.createElement("p");
@@ -116,22 +122,54 @@ function makeVideoCard(video) {
   copy.append(channel, title);
   const link = document.createElement("a");
   link.className = "short-link";
-  link.href = video.url || embedUrl || "#";
+  link.href = /^https?:\/\//i.test(video.url || "") ? video.url : embedUrl || "#";
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   link.setAttribute("aria-label", "Ouvrir cette vidéo sur sa plateforme");
   link.innerHTML = '<span aria-hidden="true">↗</span>';
   overlay.append(copy, link);
-  card.append(overlay);
+  if (frame) {
+    const swipe = document.createElement("div");
+    swipe.className = "swipe-layer";
+    swipe.addEventListener("click", () => {
+      const target = frame.contentWindow;
+      if (!target || !frame.getAttribute("src")) return;
+      const messages = isTikTok
+        ? [{ "x-tiktok-player": true, type: "unMute" }, { "x-tiktok-player": true, type: "play" }]
+        : [{ event: "command", func: "unMute", args: "" }, { event: "command", func: "playVideo", args: "" }];
+      for (const message of messages) target.postMessage(JSON.stringify(message), "*");
+    });
+    card.append(frame, swipe, overlay);
+  } else {
+    card.append(overlay);
+  }
   return card;
 }
+
+const cardObserver = "IntersectionObserver" in window
+  ? new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const frame = entry.target.querySelector("iframe");
+          if (!frame) continue;
+          const active = entry.isIntersecting && entry.intersectionRatio >= 0.6;
+          if (active && !frame.getAttribute("src")) frame.src = entry.target.dataset.src;
+          if (!active && frame.getAttribute("src")) frame.removeAttribute("src");
+        }
+      },
+      { root: document.querySelector("#feed-scroller"), threshold: [0, 0.6] },
+    )
+  : null;
 
 async function loadFeed() {
   const scroller = document.querySelector("#feed-scroller");
   const empty = document.querySelector("#empty-feed");
   try {
     const { videos } = await api("/api/videos");
-    scroller.replaceChildren(...videos.map(makeVideoCard));
+    cardObserver?.disconnect();
+    const cards = videos.map(makeVideoCard);
+    scroller.replaceChildren(...cards);
+    cards.forEach((card) => cardObserver?.observe(card));
     empty.hidden = videos.length > 0;
     document.querySelector("#video-count").textContent =
       videos.length === 1 ? "01 VIDÉO" : `${String(videos.length).padStart(2, "0")} VIDÉOS`;
@@ -153,10 +191,44 @@ function makeMemberRow(member) {
   const status = document.createElement("span");
   status.className = `status-label ${member.status === "pending" ? "status-pending" : "status-approved"}`;
   status.textContent = member.status === "pending" ? "En attente" : "Validé";
-  details.append(username, status);
+  const roleBadge = document.createElement("span");
+  roleBadge.className = `role-badge role-${member.role}`;
+  roleBadge.textContent = ROLE_LABELS[member.role] || member.role;
+  details.append(username, status, roleBadge);
   const actions = document.createElement("div");
   actions.className = "member-actions";
-  if (member.status === "pending") {
+  const canManage = rankOf(currentUser) >= 2 && rankOf(member) < rankOf(currentUser);
+  const canApprove = isStaff(currentUser) && rankOf(member) < rankOf(currentUser);
+  let roleSelect = null;
+  if (canManage) {
+    roleSelect = document.createElement("select");
+    roleSelect.className = "role-select";
+    roleSelect.setAttribute("aria-label", `Statut de ${member.username}`);
+    for (const role of ["member", "manager", "coadmin"]) {
+      if (ROLE_RANK[role] >= rankOf(currentUser)) continue;
+      roleSelect.append(new Option(ROLE_LABELS[role], role, false, role === member.role));
+    }
+    if (member.status !== "pending") {
+      roleBadge.hidden = true;
+      roleSelect.addEventListener("change", async () => {
+        try {
+          await api(`/api/admin/users/${member.id}/role`, {
+            method: "PATCH",
+            body: JSON.stringify({ role: roleSelect.value }),
+          });
+          showToast(`${member.username} est maintenant ${ROLE_LABELS[roleSelect.value]}.`);
+          await loadAdmin();
+        } catch (error) {
+          showToast(error.message);
+          await loadAdmin();
+        }
+      });
+    } else {
+      roleBadge.hidden = true;
+    }
+    actions.append(roleSelect);
+  }
+  if (member.status === "pending" && canApprove) {
     const approveButton = document.createElement("button");
     approveButton.className = "action-button approve-button";
     approveButton.type = "button";
@@ -164,7 +236,10 @@ function makeMemberRow(member) {
     approveButton.setAttribute("aria-label", `Valider ${member.username}`);
     approveButton.addEventListener("click", async () => {
       try {
-        await api(`/api/admin/users/${member.id}/approve`, { method: "PATCH" });
+        await api(`/api/admin/users/${member.id}/approve`, {
+          method: "PATCH",
+          body: JSON.stringify(roleSelect ? { role: roleSelect.value } : {}),
+        });
         showToast(`${member.username} peut maintenant accéder aux vidéos.`);
         await loadAdmin();
       } catch (error) {
@@ -188,7 +263,7 @@ function makeMemberRow(member) {
       showToast(error.message);
     }
   });
-  actions.append(deleteButton);
+  if (canManage) actions.append(deleteButton);
   row.append(avatar, details, actions);
   return row;
 }
@@ -294,7 +369,7 @@ document.querySelector("#open-feed").addEventListener("click", () => {
   loadFeed();
 });
 document.querySelector("#open-admin").addEventListener("click", () => {
-  if (currentUser?.role === "admin") {
+  if (isStaff(currentUser)) {
     showView("admin");
     loadAdmin();
   }

@@ -46,3 +46,10 @@ test("converts TikTok links and saved IDs to TikTok player embeds", () => {
 test("does not turn unsupported links into iframe sources", () => {
   assert.equal(getVideoEmbedUrl({ url: "https://example.com/video/1234567890123456789" }), null);
 });
+
+test("accepts TikTok video links only", () => {
+  const { parseTikTokVideoId } = require("../server");
+  assert.equal(parseTikTokVideoId("https://www.tiktok.com/@scout2015/video/6718335390845095173"), "6718335390845095173");
+  assert.equal(parseTikTokVideoId("https://tiktok.com.evil.example/@a/video/6718335390845095173"), null);
+  assert.equal(parseTikTokVideoId("http://www.tiktok.com/@a/video/6718335390845095173"), null);
+});
