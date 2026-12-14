@@ -99,7 +99,7 @@ function makeVideoCard(video) {
   // L'iframe n'est chargée (et lancée, sans le son) que lorsque la carte est à l'écran.
   card.dataset.src = isTikTok
     ? `https://www.tiktok.com/player/v1/${id}?autoplay=1&muted=1&loop=1&description=1&music_info=1`
-    : `https://www.youtube-nocookie.com/embed/${id}?playsinline=1&rel=0&autoplay=1&mute=1&loop=1&playlist=${id}`;
+    : `https://www.youtube-nocookie.com/embed/${id}?playsinline=1&rel=0&autoplay=1&mute=1&loop=1&playlist=${id}&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
   frame.title = video.title;
   frame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
   frame.allowFullscreen = true;
@@ -125,6 +125,15 @@ function makeVideoCard(video) {
   // Calque qui laisse le doigt faire défiler le feed : sans lui, l'iframe capte les gestes.
   const swipe = document.createElement("div");
   swipe.className = "swipe-layer";
+  // Un simple appui (pas un glissement) lance la vidéo avec le son, au cas où la lecture auto est bloquée.
+  swipe.addEventListener("click", () => {
+    const target = frame.contentWindow;
+    if (!target || !frame.getAttribute("src")) return;
+    const messages = isTikTok
+      ? [{ "x-tiktok-player": true, type: "unMute" }, { "x-tiktok-player": true, type: "play" }]
+      : [{ event: "command", func: "unMute", args: "" }, { event: "command", func: "playVideo", args: "" }];
+    for (const message of messages) target.postMessage(JSON.stringify(message), "*");
+  });
   card.append(frame, swipe, overlay);
   return card;
 }

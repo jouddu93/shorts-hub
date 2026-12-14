@@ -314,9 +314,15 @@ app.post("/api/logout", authenticate, (req, res) => {
 });
 
 app.get("/api/videos", authenticate, requireApproved, (req, res) => {
-  const videos = db
+  const all = db
     .prepare("SELECT id, title, channel, url, youtube_id AS youtubeId, platform FROM videos ORDER BY id DESC")
     .all();
+  // Alterne les plateformes pour ne pas empiler tous les TikTok en tête du feed.
+  const byPlatform = [all.filter((v) => v.platform !== "tiktok"), all.filter((v) => v.platform === "tiktok")];
+  const videos = [];
+  for (let i = 0; videos.length < all.length; i += 1) {
+    for (const list of byPlatform) if (list[i]) videos.push(list[i]);
+  }
   res.json({ videos });
 });
 
