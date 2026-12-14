@@ -51,6 +51,7 @@ if (!db.prepare("PRAGMA table_info(videos)").all().some((column) => column.name 
 db.exec("CREATE UNIQUE INDEX IF NOT EXISTS videos_platform_id ON videos(platform, youtube_id)");
 
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 app.use((req, res, next) => {
   res.set({
     "Content-Security-Policy":
