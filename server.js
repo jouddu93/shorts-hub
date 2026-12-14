@@ -45,12 +45,16 @@ if (!db.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").get()) {
   ).run(adminUsername, hashPassword(adminPassword));
 }
 db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
+if (!db.prepare("PRAGMA table_info(videos)").all().some((column) => column.name === "platform")) {
+  db.exec("ALTER TABLE videos ADD COLUMN platform TEXT NOT NULL DEFAULT 'youtube'");
+}
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS videos_platform_id ON videos(platform, youtube_id)");
 
 app.disable("x-powered-by");
 app.use((req, res, next) => {
   res.set({
     "Content-Security-Policy":
-      "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; frame-src https://www.youtube-nocookie.com; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; frame-src https://www.youtube-nocookie.com https://www.tiktok.com; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "X-Frame-Options": "DENY",
@@ -183,6 +187,20 @@ function parseYouTubeVideoId(input) {
   return /^[\w-]{11}$/.test(id || "") ? id : null;
 }
 
+function parseTikTokVideoId(input) {
+  let url;
+  try {
+    url = new URL(input);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  const host = url.hostname.toLowerCase();
+  if (host !== "tiktok.com" && !host.endsWith(".tiktok.com")) return null;
+  const match = url.pathname.match(/^\/@[\w.-]+\/video\/(\d{8,25})\/?$/);
+  return match ? match[1] : null;
+}
+
 app.use("/api", requireSameOrigin);
 
 app.get("/api/me", (req, res) => {
@@ -261,7 +279,7 @@ app.post("/api/logout", authenticate, (req, res) => {
 
 app.get("/api/videos", authenticate, requireApproved, (req, res) => {
   const videos = db
-    .prepare("SELECT id, title, channel, url, youtube_id AS youtubeId FROM videos ORDER BY id DESC")
+    .prepare("SELECT id, title, channel, url, youtube_id AS youtubeId, platform FROM videos ORDER BY id DESC")
     .all();
   res.json({ videos });
 });
@@ -301,7 +319,7 @@ app.delete("/api/admin/users/:id", authenticate, requireAdmin, (req, res) => {
 app.get("/api/admin/videos", authenticate, requireAdmin, (req, res) => {
   const videos = db
     .prepare(
-      `SELECT id, title, channel, url, youtube_id AS youtubeId, created_at AS createdAt
+      `SELECT id, title, channel, url, youtube_id AS youtubeId, platform, created_at AS createdAt
        FROM videos ORDER BY id DESC`,
     )
     .all();
@@ -312,7 +330,9 @@ app.post("/api/admin/videos", authenticate, requireAdmin, (req, res) => {
   const title = typeof req.body.title === "string" ? req.body.title.trim() : "";
   const channel = typeof req.body.channel === "string" ? req.body.channel.trim() : "";
   const url = typeof req.body.url === "string" ? req.body.url.trim() : "";
-  const youtubeId = parseYouTubeVideoId(url);
+  const tiktokId = parseTikTokVideoId(url);
+  const youtubeId = tiktokId || parseYouTubeVideoId(url);
+  const platform = tiktokId ? "tiktok" : "youtube";
   if (!title || title.length > 120) {
     res.status(400).json({ error: "Le titre doit contenir entre 1 et 120 caractères." });
     return;
@@ -322,14 +342,18 @@ app.post("/api/admin/videos", authenticate, requireAdmin, (req, res) => {
     return;
   }
   if (!youtubeId) {
-    res.status(400).json({ error: "Ajoute un lien YouTube valide (Shorts ou vidéo classique)." });
+    res.status(400).json({ error: "Ajoute un lien YouTube ou TikTok valide." });
     return;
   }
   const result = db
-    .prepare("INSERT INTO videos (title, channel, url, youtube_id) VALUES (?, ?, ?, ?)")
-    .run(title, channel, url, youtubeId);
+    .prepare("INSERT OR IGNORE INTO videos (title, channel, url, youtube_id, platform) VALUES (?, ?, ?, ?, ?)")
+    .run(title, channel, url, youtubeId, platform);
+  if (!result.changes) {
+    res.status(409).json({ error: "Cette vidéo est déjà dans le feed." });
+    return;
+  }
   res.status(201).json({
-    video: { id: result.lastInsertRowid, title, channel, url, youtubeId },
+    video: { id: result.lastInsertRowid, title, channel, url, youtubeId, platform },
   });
 });
 
@@ -350,10 +374,86 @@ app.use((error, req, res, next) => {
   res.status(500).json({ error: "Une erreur est survenue. Réessaie dans un instant." });
 });
 
+
+// --- Ajout automatique : un short toutes les 3 minutes ---
+const AUTO_INTERVAL_MS = Number(process.env.AUTO_ADD_INTERVAL_MS) || 3 * 60 * 1000;
+const autoYouTubeChannels = (process.env.AUTO_YOUTUBE_CHANNELS || "UCBR8-60-B28hp2BmDPdntcQ")
+  .split(",").map((value) => value.trim()).filter((value) => /^UC[\w-]{22}$/.test(value));
+const autoTikTokUrls = (process.env.AUTO_TIKTOK_URLS || "")
+  .split(",").map((value) => value.trim()).filter((value) => parseTikTokVideoId(value));
+let autoTurn = 0;
+
+function decodeXml(text) {
+  return text.replace(/&(amp|lt|gt|quot|#39);/g, (_, code) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[code]);
+}
+
+function videoExists(platform, id) {
+  return Boolean(db.prepare("SELECT 1 FROM videos WHERE platform = ? AND youtube_id = ?").get(platform, id));
+}
+
+function insertAutoVideo(platform, id, title, channel, url) {
+  db.prepare("INSERT OR IGNORE INTO videos (title, channel, url, youtube_id, platform) VALUES (?, ?, ?, ?, ?)")
+    .run(title.slice(0, 120), channel.slice(0, 60), url, id, platform);
+  console.log(`Short ajouté automatiquement (${platform}) : ${title}`);
+}
+
+async function addNextYouTubeShort() {
+  for (const channelId of autoYouTubeChannels) {
+    const response = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) continue;
+    const xml = await response.text();
+    const channel = decodeXml(xml.match(/<author>\s*<name>([^<]*)<\/name>/)?.[1] || "YouTube");
+    for (const entry of xml.split("<entry>").slice(1)) {
+      const id = entry.match(/<yt:videoId>([\w-]{11})<\/yt:videoId>/)?.[1];
+      const title = decodeXml(entry.match(/<title>([^<]*)<\/title>/)?.[1] || "");
+      if (!id || !title || videoExists("youtube", id)) continue;
+      if (!entry.includes(`href="https://www.youtube.com/shorts/${id}"`)) continue; // pas un Short
+      insertAutoVideo("youtube", id, title, channel, `https://www.youtube.com/shorts/${id}`);
+      return true;
+    }
+  }
+  return false;
+}
+
+async function addNextTikTok() {
+  for (const url of autoTikTokUrls) {
+    const id = parseTikTokVideoId(url);
+    if (videoExists("tiktok", id)) continue;
+    const response = await fetch(`https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) continue;
+    const data = await response.json();
+    insertAutoVideo("tiktok", id, data.title || "Vidéo TikTok", data.author_name || "tiktok", url);
+    return true;
+  }
+  return false;
+}
+
+async function addAutoShort() {
+  const order = autoTurn++ % 2 === 0 ? [addNextYouTubeShort, addNextTikTok] : [addNextTikTok, addNextYouTubeShort];
+  for (const add of order) {
+    try {
+      if (await add()) return true;
+    } catch (error) {
+      console.error("Ajout automatique impossible :", error.message);
+    }
+  }
+  return false;
+}
+
+function startAutoAdd() {
+  addAutoShort();
+  setInterval(addAutoShort, AUTO_INTERVAL_MS).unref?.();
+}
+
 if (require.main === module) {
   app.listen(port, () => {
+    startAutoAdd();
     console.log(`Shorts Hub is available at http://localhost:${port}`);
   });
 }
 
-module.exports = { app, parseYouTubeVideoId };
+module.exports = { app, parseYouTubeVideoId, parseTikTokVideoId };

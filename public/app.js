@@ -89,7 +89,10 @@ function makeVideoCard(video) {
   const card = document.createElement("article");
   card.className = "short-card";
   const frame = document.createElement("iframe");
-  frame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(video.youtubeId)}?playsinline=1&rel=0`;
+  const isTikTok = video.platform === "tiktok";
+  frame.src = isTikTok
+    ? `https://www.tiktok.com/player/v1/${encodeURIComponent(video.youtubeId)}?description=1&music_info=1`
+    : `https://www.youtube-nocookie.com/embed/${encodeURIComponent(video.youtubeId)}?playsinline=1&rel=0`;
   frame.title = video.title;
   frame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
   frame.allowFullscreen = true;
@@ -110,7 +113,7 @@ function makeVideoCard(video) {
   link.href = video.url;
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  link.setAttribute("aria-label", "Ouvrir cette vidéo sur YouTube");
+  link.setAttribute("aria-label", isTikTok ? "Ouvrir cette vidéo sur TikTok" : "Ouvrir cette vidéo sur YouTube");
   link.innerHTML = '<span aria-hidden="true">↗</span>';
   overlay.append(copy, link);
   card.append(frame, overlay);

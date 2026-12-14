@@ -15,3 +15,10 @@ test("rejects links that are not valid HTTPS YouTube video URLs", () => {
   assert.equal(parseYouTubeVideoId("https://youtube.com.evil.example/shorts/AbCdEf12345"), null);
   assert.equal(parseYouTubeVideoId("not a URL"), null);
 });
+
+test("accepts TikTok video links only", () => {
+  const { parseTikTokVideoId } = require("../server");
+  assert.equal(parseTikTokVideoId("https://www.tiktok.com/@scout2015/video/6718335390845095173"), "6718335390845095173");
+  assert.equal(parseTikTokVideoId("https://tiktok.com.evil.example/@a/video/6718335390845095173"), null);
+  assert.equal(parseTikTokVideoId("http://www.tiktok.com/@a/video/6718335390845095173"), null);
+});
