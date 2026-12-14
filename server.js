@@ -377,9 +377,17 @@ app.use((error, req, res, next) => {
 
 // --- Ajout automatique : un short toutes les 3 minutes ---
 const AUTO_INTERVAL_MS = Number(process.env.AUTO_ADD_INTERVAL_MS) || 3 * 60 * 1000;
-const autoYouTubeChannels = (process.env.AUTO_YOUTUBE_CHANNELS || "UC0yaN6lChea3u8DECeD8i4A,UCsXVk37bltHxD1rDPwtNM8Q,UCH6vXjt-BA7QHl0KnfL-7RQ")
+const autoYouTubeChannels = (process.env.AUTO_YOUTUBE_CHANNELS || "UCss9gRxHP91LJTqNhwHkWKw,UC0yaN6lChea3u8DECeD8i4A")
   .split(",").map((value) => value.trim()).filter((value) => /^UC[\w-]{22}$/.test(value));
-const autoTikTokUrls = (process.env.AUTO_TIKTOK_URLS || "")
+const DEFAULT_TIKTOK_URLS = [
+  "https://www.tiktok.com/@storyenblocs/video/7715124992521948449",
+  "https://www.tiktok.com/@ville.de.blocs/video/7716985769067416865",
+  "https://www.tiktok.com/@dansmaville.fr2/video/7713600792799825185",
+  "https://www.tiktok.com/@cityofmoussa/video/7714987109395795233",
+  "https://www.tiktok.com/@prnoms0/video/7716231301765942561",
+  "https://www.tiktok.com/@histoire.roblox093/video/7713693809833479457",
+].join(",");
+const autoTikTokUrls = (process.env.AUTO_TIKTOK_URLS || DEFAULT_TIKTOK_URLS)
   .split(",").map((value) => value.trim()).filter((value) => parseTikTokVideoId(value));
 let autoTurn = 0;
 
