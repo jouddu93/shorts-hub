@@ -88,13 +88,22 @@ function showForUser(user) {
 function makeVideoCard(video) {
   const card = document.createElement("article");
   card.className = "short-card";
-  const frame = document.createElement("iframe");
-  frame.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(video.youtubeId)}?playsinline=1&rel=0`;
-  frame.title = video.title;
-  frame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
-  frame.allowFullscreen = true;
-  frame.loading = "lazy";
-  frame.referrerPolicy = "strict-origin-when-cross-origin";
+  const embedUrl = getVideoEmbedUrl(video);
+  if (embedUrl) {
+    const frame = document.createElement("iframe");
+    frame.src = embedUrl;
+    frame.title = video.title;
+    frame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
+    frame.allowFullscreen = true;
+    frame.loading = "lazy";
+    frame.referrerPolicy = "strict-origin-when-cross-origin";
+    card.append(frame);
+  } else {
+    card.classList.add("short-card-unavailable");
+    const message = document.createElement("p");
+    message.textContent = "Cette vidéo ne peut pas être intégrée.";
+    card.append(message);
+  }
   const overlay = document.createElement("div");
   overlay.className = "short-overlay";
   const copy = document.createElement("div");
@@ -107,13 +116,13 @@ function makeVideoCard(video) {
   copy.append(channel, title);
   const link = document.createElement("a");
   link.className = "short-link";
-  link.href = video.url;
+  link.href = video.url || embedUrl || "#";
   link.target = "_blank";
   link.rel = "noopener noreferrer";
-  link.setAttribute("aria-label", "Ouvrir cette vidéo sur YouTube");
+  link.setAttribute("aria-label", "Ouvrir cette vidéo sur sa plateforme");
   link.innerHTML = '<span aria-hidden="true">↗</span>';
   overlay.append(copy, link);
-  card.append(frame, overlay);
+  card.append(overlay);
   return card;
 }
 
