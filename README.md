@@ -1,4 +1,4 @@
-# Shorts Hub
+# Joudtube
 
 Une plateforme de vidéos courtes au format vertical, avec inscription soumise à validation et panneau d’administration.
 
