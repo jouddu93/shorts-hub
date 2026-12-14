@@ -219,3 +219,7 @@ input:focus { border-color: #9cb448; box-shadow: 0 0 0 3px #d7fd5a12; }
   .feed-main, .admin-main { width: min(100% - 28px, 600px); }
   .feed-scroller { margin-right: -14px; }
 }
+
+.role-badge { width: fit-content; padding: 2px 7px; border: 1px solid #ffffff1f; border-radius: 20px; color: #bdbdbd; font-size: 9px; font-weight: 600; }
+.role-badge.role-admin, .role-badge.role-coadmin { border-color: #d7fd5a55; color: var(--lime); }
+.role-select { min-height: 32px; padding: 0 8px; border: 1px solid #ffffff24; border-radius: 6px; background: #111; color: #eee; font: inherit; font-size: 11px; }

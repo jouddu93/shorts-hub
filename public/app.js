@@ -64,13 +64,18 @@ function setAuthMode(mode) {
   hideFormError(document.querySelector("#auth-error"));
 }
 
+const ROLE_LABELS = { member: "Membre", manager: "Gérant", coadmin: "Co-admin", admin: "Admin" };
+const ROLE_RANK = { member: 0, manager: 1, coadmin: 2, admin: 3 };
+const rankOf = (user) => ROLE_RANK[user?.role] ?? 0;
+const isStaff = (user) => rankOf(user) >= 1;
+
 function showForUser(user) {
   currentUser = user;
   if (!user) {
     showView("auth");
     return;
   }
-  if (user.role === "admin") {
+  if (isStaff(user)) {
     showView("admin");
     loadAdmin();
     return;
@@ -168,10 +173,44 @@ function makeMemberRow(member) {
   const status = document.createElement("span");
   status.className = `status-label ${member.status === "pending" ? "status-pending" : "status-approved"}`;
   status.textContent = member.status === "pending" ? "En attente" : "Validé";
-  details.append(username, status);
+  const roleBadge = document.createElement("span");
+  roleBadge.className = `role-badge role-${member.role}`;
+  roleBadge.textContent = ROLE_LABELS[member.role] || member.role;
+  details.append(username, status, roleBadge);
   const actions = document.createElement("div");
   actions.className = "member-actions";
-  if (member.status === "pending") {
+  const canManage = rankOf(currentUser) >= 2 && rankOf(member) < rankOf(currentUser);
+  const canApprove = isStaff(currentUser) && rankOf(member) < rankOf(currentUser);
+  let roleSelect = null;
+  if (canManage) {
+    roleSelect = document.createElement("select");
+    roleSelect.className = "role-select";
+    roleSelect.setAttribute("aria-label", `Statut de ${member.username}`);
+    for (const role of ["member", "manager", "coadmin"]) {
+      if (ROLE_RANK[role] >= rankOf(currentUser)) continue;
+      roleSelect.append(new Option(ROLE_LABELS[role], role, false, role === member.role));
+    }
+    if (member.status !== "pending") {
+      roleBadge.hidden = true;
+      roleSelect.addEventListener("change", async () => {
+        try {
+          await api(`/api/admin/users/${member.id}/role`, {
+            method: "PATCH",
+            body: JSON.stringify({ role: roleSelect.value }),
+          });
+          showToast(`${member.username} est maintenant ${ROLE_LABELS[roleSelect.value]}.`);
+          await loadAdmin();
+        } catch (error) {
+          showToast(error.message);
+          await loadAdmin();
+        }
+      });
+    } else {
+      roleBadge.hidden = true;
+    }
+    actions.append(roleSelect);
+  }
+  if (member.status === "pending" && canApprove) {
     const approveButton = document.createElement("button");
     approveButton.className = "action-button approve-button";
     approveButton.type = "button";
@@ -179,7 +218,10 @@ function makeMemberRow(member) {
     approveButton.setAttribute("aria-label", `Valider ${member.username}`);
     approveButton.addEventListener("click", async () => {
       try {
-        await api(`/api/admin/users/${member.id}/approve`, { method: "PATCH" });
+        await api(`/api/admin/users/${member.id}/approve`, {
+          method: "PATCH",
+          body: JSON.stringify(roleSelect ? { role: roleSelect.value } : {}),
+        });
         showToast(`${member.username} peut maintenant accéder aux vidéos.`);
         await loadAdmin();
       } catch (error) {
@@ -203,7 +245,7 @@ function makeMemberRow(member) {
       showToast(error.message);
     }
   });
-  actions.append(deleteButton);
+  if (canManage) actions.append(deleteButton);
   row.append(avatar, details, actions);
   return row;
 }
@@ -309,7 +351,7 @@ document.querySelector("#open-feed").addEventListener("click", () => {
   loadFeed();
 });
 document.querySelector("#open-admin").addEventListener("click", () => {
-  if (currentUser?.role === "admin") {
+  if (isStaff(currentUser)) {
     showView("admin");
     loadAdmin();
   }
