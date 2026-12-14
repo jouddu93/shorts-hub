@@ -17,7 +17,7 @@ db.exec(`
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL COLLATE NOCASE UNIQUE,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'admin')),
+    role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'manager', 'coadmin', 'admin')),
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved')),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
@@ -36,6 +36,27 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
 `);
+
+// Anciennes bases : la contrainte de rôle n'acceptait que member et admin.
+if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes("coadmin")) {
+  db.pragma("foreign_keys = OFF");
+  db.exec(`
+    BEGIN;
+    CREATE TABLE users_new (
+      id INTEGER PRIMARY KEY,
+      username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member', 'manager', 'coadmin', 'admin')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved')),
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT INTO users_new SELECT id, username, password_hash, role, status, created_at FROM users;
+    DROP TABLE users;
+    ALTER TABLE users_new RENAME TO users;
+    COMMIT;
+  `);
+  db.pragma("foreign_keys = ON");
+}
 
 const adminUsername = process.env.ADMIN_USERNAME || "admin";
 const adminPassword = process.env.ADMIN_PASSWORD || "admin123";
@@ -139,17 +160,31 @@ function authenticate(req, res, next) {
   next();
 }
 
+const ROLE_RANK = { member: 0, manager: 1, coadmin: 2, admin: 3 };
+const ASSIGNABLE_ROLES = ["member", "manager", "coadmin"];
+const rankOf = (user) => ROLE_RANK[user.role] ?? 0;
+
 function requireApproved(req, res, next) {
-  if (req.user.status !== "approved" && req.user.role !== "admin") {
+  if (req.user.status !== "approved" && rankOf(req.user) < 1) {
     res.status(403).json({ error: "Ton compte attend encore la validation d’un administrateur." });
     return;
   }
   next();
 }
 
+// Gérant, co-admin et admin accèdent au panneau (valider les membres, gérer les vidéos).
 function requireAdmin(req, res, next) {
-  if (req.user.role !== "admin") {
+  if (rankOf(req.user) < 1) {
     res.status(403).json({ error: "Accès réservé à l’administration." });
+    return;
+  }
+  next();
+}
+
+// Seuls les co-admins et l'admin changent les statuts ou suppriment des comptes.
+function requireRoleManager(req, res, next) {
+  if (rankOf(req.user) < 2) {
+    res.status(403).json({ error: "Seuls l’admin et les co-admins peuvent gérer les statuts." });
     return;
   }
   next();
@@ -279,9 +314,15 @@ app.post("/api/logout", authenticate, (req, res) => {
 });
 
 app.get("/api/videos", authenticate, requireApproved, (req, res) => {
-  const videos = db
+  const all = db
     .prepare("SELECT id, title, channel, url, youtube_id AS youtubeId, platform FROM videos ORDER BY id DESC")
     .all();
+  // Alterne les plateformes pour ne pas empiler tous les TikTok en tête du feed.
+  const byPlatform = [all.filter((v) => v.platform !== "tiktok"), all.filter((v) => v.platform === "tiktok")];
+  const videos = [];
+  for (let i = 0; videos.length < all.length; i += 1) {
+    for (const list of byPlatform) if (list[i]) videos.push(list[i]);
+  }
   res.json({ videos });
 });
 
@@ -295,25 +336,51 @@ app.get("/api/admin/users", authenticate, requireAdmin, (req, res) => {
   res.json({ users });
 });
 
-app.patch("/api/admin/users/:id/approve", authenticate, requireAdmin, (req, res) => {
-  const result = db
-    .prepare("UPDATE users SET status = 'approved' WHERE id = ? AND role = 'member'")
-    .run(Number(req.params.id));
-  if (!result.changes) {
+function findManageableTarget(req, res) {
+  const target = db.prepare("SELECT id, username, role, status FROM users WHERE id = ?").get(Number(req.params.id));
+  if (!target) {
     res.status(404).json({ error: "Ce membre est introuvable." });
-    return;
+    return null;
   }
+  if (target.id === req.user.id || rankOf(target) >= rankOf(req.user)) {
+    res.status(403).json({ error: "Tu ne peux pas modifier ce compte." });
+    return null;
+  }
+  return target;
+}
+
+function parseAssignableRole(req, res, fallback) {
+  const role = req.body?.role === undefined ? fallback : req.body.role;
+  if (!ASSIGNABLE_ROLES.includes(role) || ROLE_RANK[role] >= rankOf(req.user)) {
+    res.status(403).json({ error: "Tu ne peux pas attribuer ce statut." });
+    return null;
+  }
+  return role;
+}
+
+app.patch("/api/admin/users/:id/approve", authenticate, requireAdmin, (req, res) => {
+  const target = findManageableTarget(req, res);
+  if (!target) return;
+  // Un gérant valide des membres simples ; choisir un autre statut demande d'être co-admin ou admin.
+  const role = req.body?.role === undefined ? "member" : parseAssignableRole(req, res, "member");
+  if (!role) return;
+  db.prepare("UPDATE users SET status = 'approved', role = ? WHERE id = ?").run(role, target.id);
   res.json({ success: true });
 });
 
-app.delete("/api/admin/users/:id", authenticate, requireAdmin, (req, res) => {
-  const result = db
-    .prepare("DELETE FROM users WHERE id = ? AND role = 'member'")
-    .run(Number(req.params.id));
-  if (!result.changes) {
-    res.status(404).json({ error: "Ce membre est introuvable." });
-    return;
-  }
+app.patch("/api/admin/users/:id/role", authenticate, requireRoleManager, (req, res) => {
+  const target = findManageableTarget(req, res);
+  if (!target) return;
+  const role = parseAssignableRole(req, res, null);
+  if (!role) return;
+  db.prepare("UPDATE users SET role = ? WHERE id = ?").run(role, target.id);
+  res.json({ success: true });
+});
+
+app.delete("/api/admin/users/:id", authenticate, requireRoleManager, (req, res) => {
+  const target = findManageableTarget(req, res);
+  if (!target) return;
+  db.prepare("DELETE FROM users WHERE id = ?").run(target.id);
   res.status(204).end();
 });
 
