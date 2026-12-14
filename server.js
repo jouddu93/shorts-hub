@@ -390,6 +390,7 @@ const DEFAULT_TIKTOK_URLS = [
 ].join(",");
 const autoTikTokUrls = (process.env.AUTO_TIKTOK_URLS || DEFAULT_TIKTOK_URLS)
   .split(",").map((value) => value.trim()).filter((value) => parseTikTokVideoId(value));
+const SEED_TARGET = Number(process.env.SEED_TARGET) || 40;
 let autoTurn = 0;
 
 function decodeXml(text) {
@@ -439,7 +440,7 @@ async function addNextTikTok() {
     });
     if (!response.ok) continue;
     const data = await response.json();
-    insertAutoVideo("tiktok", id, data.title || "Vidéo TikTok", data.author_name || "tiktok", url);
+    insertAutoVideo("tiktok", id, data.title || "Vidéo TikTok", new URL(url).pathname.split("/")[1].replace(/^@/, "") || "tiktok", url);
     return true;
   }
   return false;
@@ -457,15 +458,47 @@ async function addAutoShort() {
   return false;
 }
 
+// Remplit le feed d'un coup au démarrage s'il contient peu de vidéos.
+async function seedVideos() {
+  const count = () => db.prepare("SELECT COUNT(*) AS n FROM videos").get().n;
+  if (count() >= SEED_TARGET) return;
+  for (const channelId of autoYouTubeChannels) {
+    try {
+      const response = await fetch(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) continue;
+      const xml = await response.text();
+      const channel = decodeXml(xml.match(/<author>\s*<name>([^<]*)<\/name>/)?.[1] || "YouTube");
+      for (const entry of xml.split("<entry>").slice(1)) {
+        const id = entry.match(/<yt:videoId>([\w-]{11})<\/yt:videoId>/)?.[1];
+        const title = decodeXml(entry.match(/<title>([^<]*)<\/title>/)?.[1] || "");
+        if (!id || !title || videoExists("youtube", id)) continue;
+        if (!entry.includes(`href="https://www.youtube.com/shorts/${id}"`)) continue;
+        insertAutoVideo("youtube", id, title, channel, `https://www.youtube.com/shorts/${id}`);
+      }
+    } catch (error) {
+      console.error("Import impossible :", error.message);
+    }
+  }
+  for (let i = 0; i < autoTikTokUrls.length; i += 1) {
+    try {
+      if (!(await addNextTikTok())) break;
+    } catch (error) {
+      console.error("Import TikTok impossible :", error.message);
+    }
+  }
+}
+
 function startAutoAdd() {
-  addAutoShort();
+  seedVideos().finally(() => console.log("Import initial terminé"));
   setInterval(addAutoShort, AUTO_INTERVAL_MS).unref?.();
 }
 
 if (require.main === module) {
   app.listen(port, () => {
     startAutoAdd();
-    console.log(`Shorts Hub is available at http://localhost:${port}`);
+    console.log(`Joudtube is available at http://localhost:${port}`);
   });
 }
 

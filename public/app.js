@@ -90,13 +90,14 @@ function makeVideoCard(video) {
   card.className = "short-card";
   const frame = document.createElement("iframe");
   const isTikTok = video.platform === "tiktok";
-  frame.src = isTikTok
-    ? `https://www.tiktok.com/player/v1/${encodeURIComponent(video.youtubeId)}?description=1&music_info=1`
-    : `https://www.youtube-nocookie.com/embed/${encodeURIComponent(video.youtubeId)}?playsinline=1&rel=0`;
+  const id = encodeURIComponent(video.youtubeId);
+  // L'iframe n'est chargée (et lancée, sans le son) que lorsque la carte est à l'écran.
+  card.dataset.src = isTikTok
+    ? `https://www.tiktok.com/player/v1/${id}?autoplay=1&muted=1&loop=1&description=1&music_info=1`
+    : `https://www.youtube-nocookie.com/embed/${id}?playsinline=1&rel=0&autoplay=1&mute=1&loop=1&playlist=${id}`;
   frame.title = video.title;
   frame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share";
   frame.allowFullscreen = true;
-  frame.loading = "lazy";
   frame.referrerPolicy = "strict-origin-when-cross-origin";
   const overlay = document.createElement("div");
   overlay.className = "short-overlay";
@@ -116,16 +117,36 @@ function makeVideoCard(video) {
   link.setAttribute("aria-label", isTikTok ? "Ouvrir cette vidéo sur TikTok" : "Ouvrir cette vidéo sur YouTube");
   link.innerHTML = '<span aria-hidden="true">↗</span>';
   overlay.append(copy, link);
-  card.append(frame, overlay);
+  // Calque qui laisse le doigt faire défiler le feed : sans lui, l'iframe capte les gestes.
+  const swipe = document.createElement("div");
+  swipe.className = "swipe-layer";
+  card.append(frame, swipe, overlay);
   return card;
 }
+
+const cardObserver = "IntersectionObserver" in window
+  ? new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const frame = entry.target.querySelector("iframe");
+          const active = entry.isIntersecting && entry.intersectionRatio >= 0.6;
+          if (active && !frame.getAttribute("src")) frame.src = entry.target.dataset.src;
+          if (!active && frame.getAttribute("src")) frame.removeAttribute("src");
+        }
+      },
+      { root: document.querySelector("#feed-scroller"), threshold: [0, 0.6] },
+    )
+  : null;
 
 async function loadFeed() {
   const scroller = document.querySelector("#feed-scroller");
   const empty = document.querySelector("#empty-feed");
   try {
     const { videos } = await api("/api/videos");
-    scroller.replaceChildren(...videos.map(makeVideoCard));
+    cardObserver?.disconnect();
+    const cards = videos.map(makeVideoCard);
+    scroller.replaceChildren(...cards);
+    cards.forEach((card) => cardObserver?.observe(card));
     empty.hidden = videos.length > 0;
     document.querySelector("#video-count").textContent =
       videos.length === 1 ? "01 VIDÉO" : `${String(videos.length).padStart(2, "0")} VIDÉOS`;
